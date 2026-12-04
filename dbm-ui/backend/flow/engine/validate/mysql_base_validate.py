@@ -349,14 +349,14 @@ class MysqlBaseValidator(BaseValidator):
             issues = TenDBClusterRoutingValidator(cluster).check_routing_nodes_connectivity(wrappers=wrappers)
         except (DBMetaException, NormalSpiderFlowException) as e:
             # ctl primary 访问异常(获取 primary 失败/路由表查询失败/路由表为空)
-            message = _("集群【{}】接入层变更有可能失败, 因为 ctl primary 路由表访问异常: {}, 请先处理路由表异常后再提交单据").format(
+            message = _("集群【{}】接入层变更有可能失败, 因为 ctl primary 路由表访问异常: {}, 请先处理路由表异常后再提交单据\n").format(
                 cluster.immute_domain, str(e)
             )
             logger.error(message)
             return message
 
         if issues:
-            message = _("集群【{}】接入层变更有可能失败, 因为路由表存在异常节点: {}, 请先处理路由表异常后再提交单据").format(
+            message = _("集群【{}】接入层变更有可能失败, 因为路由表存在异常节点: {}, 请先处理路由表异常后再提交单据\n").format(
                 cluster.immute_domain, "; ".join(str(issue) for issue in issues)
             )
             logger.error(message)
