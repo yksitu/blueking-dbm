@@ -96,8 +96,11 @@ class TenDBClusterAddNodesFlowValidator(MysqlBaseValidator):
             return ""
 
         try:
-            # 全量探活: 通过 ctl primary 转发对各路由节点执行 select 1
-            issues = TenDBClusterRoutingValidator(cluster).check_routing_nodes_connectivity()
+            # 探活: 通过 ctl primary 转发对各路由节点执行 select 1
+            # 只针对wrappers=['SPIDER','TDBCTL']的角色进行探活，因为这有这两类角色才会影响到spider扩容单据是否正常
+            issues = TenDBClusterRoutingValidator(cluster).check_routing_nodes_connectivity(
+                wrappers=["SPIDER", "TDBCTL"]
+            )
         except (DBMetaException, NormalSpiderFlowException) as e:
             # ctl primary 访问异常(获取 primary 失败/路由表查询失败/路由表为空)
             message = _("集群【{}】扩容有可能失败, 因为 ctl primary 路由表访问异常: {}, 请先处理路由表异常后再提交单据").format(
