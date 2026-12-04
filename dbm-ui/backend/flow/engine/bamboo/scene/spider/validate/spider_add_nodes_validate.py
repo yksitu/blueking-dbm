@@ -8,23 +8,16 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-import logging
-
 from django.utils.translation import gettext as _
 
 from backend.db_meta.enums import TenDBClusterSpiderRole
-from backend.db_meta.exceptions import DBMetaException
 from backend.db_meta.models import Cluster
-from backend.flow.engine.bamboo.scene.spider.common.exceptions import NormalSpiderFlowException
 from backend.flow.engine.bamboo.scene.spider.validate.exception import SpiderCountFailedException
 from backend.flow.engine.bamboo.scene.spider.validate.spider_switch_nodes_validate import (
     TenDBClusterSwitchNodesFlowValidator,
 )
 from backend.flow.engine.validate.exceptions import DuplicateClusterException
 from backend.flow.engine.validate.mysql_base_validate import MysqlBaseValidator
-from backend.flow.engine.validate.tendbcluster_routing_validate import TenDBClusterRoutingValidator
-
-logger = logging.getLogger("flow")
 
 
 class TenDBClusterAddNodesFlowValidator(MysqlBaseValidator):
@@ -80,43 +73,6 @@ class TenDBClusterAddNodesFlowValidator(MysqlBaseValidator):
                 )
 
         return err_msg
-
-    def pre_check_ctl_primary_routing_accessible(self, cluster_id: int) -> str:
-        """
-        扩容前校验集群 ctl primary 的路由表访问与路由节点连通性(单集群)
-        路由表访问异常或存在异常节点时, 扩容流程(路由登记/广播下发)大概率失败,
-        在提单阶段直接拦截, 避免流程执行到中后期才失败
-        (合法单据内 cluster_id 唯一, 由 __call__ 的重复集群校验保证, 逐行调用无需去重)
-        @param cluster_id: 待探活的集群 id
-        @return: 错误文本, 空串表示通过; 集群不存在时返回空(行级存在性校验已报错)
-        """
-        try:
-            cluster = Cluster.objects.get(id=int(cluster_id))
-        except Cluster.DoesNotExist:
-            return ""
-
-        try:
-            # 探活: 通过 ctl primary 转发对各路由节点执行 select 1
-            # 只针对wrappers=['SPIDER','TDBCTL']的角色进行探活，因为这有这两类角色才会影响到spider扩容单据是否正常
-            issues = TenDBClusterRoutingValidator(cluster).check_routing_nodes_connectivity(
-                wrappers=["SPIDER", "TDBCTL"]
-            )
-        except (DBMetaException, NormalSpiderFlowException) as e:
-            # ctl primary 访问异常(获取 primary 失败/路由表查询失败/路由表为空)
-            message = _("集群【{}】扩容有可能失败, 因为 ctl primary 路由表访问异常: {}, 请先处理路由表异常后再提交单据").format(
-                cluster.immute_domain, str(e)
-            )
-            logger.error(message)
-            return message
-
-        if issues:
-            message = _("集群【{}】扩容有可能失败, 因为路由表存在异常节点: {}, 请先处理路由表异常后再提交单据").format(
-                cluster.immute_domain, "; ".join(str(issue) for issue in issues)
-            )
-            logger.error(message)
-            return message
-
-        return ""
 
     def run_check_for_info(self, info: dict, index: int) -> list:
         """
