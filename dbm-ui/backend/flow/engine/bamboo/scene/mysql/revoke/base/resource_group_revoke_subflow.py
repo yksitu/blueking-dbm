@@ -37,9 +37,10 @@ specific language governing permissions and limitations under the License.
   - **APPEND 写入模式**（``kwargs["write_op"] = WriteContextOpType.APPEND.value``）：
     段 1 完成后 ``trans_data.host_process_check`` = ``{ip: <ctx>}``；
     段 2 判定 Service 按 IP 索引即可
-  - **节点名 / 日志主标识使用组内 IP 列表**（:func:`format_group_ips`）：
-    DBA 从 bamboo 引擎控制台可直接看到本 act 处理的机器集合；``group.group_id``
-    仅在数据结构和告警日志（``[REVOKE_GROUP_MANUAL]``）中保留，不进用户可见 act 文案
+  - **act 名 / 日志主标识使用组内 IP 列表**（:func:`format_group_ips`）：
+    DBA 从 bamboo 引擎控制台可直接看到本 act 处理的机器集合
+  - **子流程名使用"组标识 + 集群主域名"**（:func:`format_group_clusters`）：
+    表示该组资源分配到了哪些集群；``cluster_domains`` 为空时回退为 IP 列表
   - **不引入 Pause 节点**：即使组决策为 GROUP_MANUAL，段 3 会 no-op、段 4 也会 no-op；
     Pause 由顶层单据引擎决定，本子流程只做"决定并动手"
 
@@ -57,7 +58,7 @@ from django.utils.translation import gettext as _
 
 from backend.flow.consts import DBA_ROOT_USER, WriteContextOpType
 from backend.flow.engine.bamboo.scene.common.builder import SubBuilder
-from backend.flow.engine.bamboo.scene.mysql.revoke.base.log_utils import format_group_ips
+from backend.flow.engine.bamboo.scene.mysql.revoke.base.log_utils import format_group_clusters, format_group_ips
 from backend.flow.engine.bamboo.scene.mysql.revoke.base.models import ResourceGroup
 from backend.flow.engine.revoke.exception import RevokeFlowBaseException
 from backend.flow.plugins.components.collections.mysql.host_process_check import MySQLHostProcessCheckComponent
@@ -174,4 +175,10 @@ def build_group_revoke_subflow(
         },
     )
 
-    return sub_pipeline.build_sub_process(sub_name=_("资源组主机退回 [{ips}]").format(ips=ips_display))
+    # 子流程名展示"组标识 + 承载集群主域名"：说明这组资源分配到了哪些集群；
+    # 机器明细由子流程内各 act 名（IP 列表）展示，此处不再重复
+    return sub_pipeline.build_sub_process(
+        sub_name=_("主机退回组-[{group_id}]: {clusters}").format(
+            group_id=group.group_id, clusters=format_group_clusters(group)
+        )
+    )

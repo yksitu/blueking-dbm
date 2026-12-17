@@ -182,14 +182,8 @@ class TicketFlowManager(object):
                 create_mysql_rollback_switch.apply_async(args=(self.ticket.id,))
 
         # 如果是部署类单据，异常终止要联动回收主机
-        # 新机构造回档类单据的机器回收属于集群下架范畴，源集群/目标集群是否保留由用户自己决定，这里不做自动回收
-        recycle_skip_ticket_types = [
-            TicketType.TENDBCLUSTER_ROLLBACK_NEW_HOST,
-            TicketType.MYSQL_ROLLBACK_NEW_HOST,
-        ]
         is_apply = self.ticket.ticket_type in BuilderFactory.apply_ticket_type
-        need_recycle = is_apply and self.ticket.ticket_type not in recycle_skip_ticket_types
-        if target_status == TicketStatus.TERMINATED and need_recycle:
+        if target_status == TicketStatus.TERMINATED and is_apply:
             create_recycle_ticket.apply_async(args=(self.ticket.id, [], TicketType.RECYCLE_APPLY_HOST))
 
         # 如果是集群的禁用、启动、删除、sqlserver重置则处理相对应代办操作

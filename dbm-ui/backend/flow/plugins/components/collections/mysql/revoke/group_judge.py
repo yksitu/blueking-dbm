@@ -34,9 +34,10 @@ specific language governing permissions and limitations under the License.
   - **GROUP_MANUAL**：本组无法自动判断该否清理（同时产出 WARNING 结构化日志供告警平台捕获）
   - **GROUP_SKIP**：本组不属于本单据
   - **GROUP_KEEP**：本组仍在服务，红线保留
-  - **失败语义**：流程的唯一目的是主机退回，非 GROUP_RECYCLE（MANUAL/SKIP/KEEP）均表示
-    本组主机不能自动退回，判定节点一律**显式失败**并输出结论与原因，交由 DBA 确认后
-    "跳过"（SKIP/KEEP 属正常业务结论）或处置后"重试"（MANUAL）；不做静默 no-op
+  - **失败语义**：流程的唯一目的是主机退回，非 GROUP_RECYCLE 均表示本组主机不能自动退回；
+    其中 GROUP_MANUAL / GROUP_SKIP 判定节点**显式失败**并输出结论与原因，交由 DBA 确认后
+    "跳过"（SKIP 属正常业务结论）或处置后"重试"（MANUAL）；GROUP_KEEP 属结论明确的在役保留，
+    节点**正常通过**（仅输出保留说明日志），下游清理段按决策 no-op
 
 下游耦合：下游 :class:`ResourceGroupCleanupService` 依据 ``trans_data.group_verdict_decision`` 分支决定
   是否清理、是否 no-op；本 Service 是清理链路的"唯一决策入口"。
@@ -72,6 +73,7 @@ from backend.flow.engine.bamboo.scene.mysql.revoke.base.group_check import (
 )
 from backend.flow.engine.bamboo.scene.mysql.revoke.base.host_check import HostRevokeChecker
 from backend.flow.engine.bamboo.scene.mysql.revoke.base.log_utils import (
+    describe_f2_hit_sources,
     extract_decision_reason,
     f1_zh,
     f2_title_by_role,
@@ -170,12 +172,13 @@ class ResourceGroupJudgeService(BaseService):
           6+5. :meth:`_classify_group`        G1 组一致性 + 组决策 + 组级日志 + MANUAL warning
           6. :meth:`_write_trans_data`        把 GroupVerdict 写回 trans_data
           6.5. :meth:`_pre_declare_flow_summary` GROUP_RECYCLE 时写 FlowSummary 预申报（失败则节点失败）
-          7. :meth:`_emit_non_recycle_failure_log` 非 GROUP_RECYCLE 时输出失败引导日志并 return False
+          7. :meth:`_emit_keep_pass_log`      GROUP_KEEP 时输出保留说明并 return True
+          8. :meth:`_emit_non_recycle_failure_log` GROUP_MANUAL / GROUP_SKIP 时输出失败引导日志并 return False
 
         :param data: bamboo 节点数据对象
         :param parent_data: bamboo 父节点数据对象（不使用）
-        :return: True 判定完成且本组可退回（GROUP_RECYCLE）；False 表示节点失败
-            （关键字段缺失 / FlowSummary 写入异常 / 非 GROUP_RECYCLE 主动失败供人工确认）
+        :return: True 判定完成且本组无需人工介入（GROUP_RECYCLE / GROUP_KEEP）；False 表示节点失败
+            （关键字段缺失 / FlowSummary 写入异常 / GROUP_MANUAL、GROUP_SKIP 主动失败供人工确认）
         边界：
           - 任一关键字段缺失 / 反序列化失败 -> 对应子方法 log error 后 return False，节点失败
           - 单机 F 判据 / 组级 G1 判据的所有异常均在下层收敛为 FactState.UNKNOWN，不上抛到本方法
@@ -212,8 +215,13 @@ class ResourceGroupJudgeService(BaseService):
         ):
             return False
 
-        # ---- 7. 非 GROUP_RECYCLE 一律主动失败，供 DBA 在 pipeline UI 人工确认 ----
-        # 流程唯一目的是主机退回：MANUAL/SKIP/KEEP 均表示本组主机不能自动退回，
+        # ---- 7. GROUP_KEEP：结论明确的在役保留，节点正常通过（下游清理段按决策 no-op）----
+        if gv.decision == GroupDecision.GROUP_KEEP:
+            self._emit_keep_pass_log(gv=gv)
+            return True
+
+        # ---- 8. GROUP_MANUAL / GROUP_SKIP 主动失败，供 DBA 在 pipeline UI 人工确认 ----
+        # 流程唯一目的是主机退回：MANUAL / SKIP 均表示本组主机不能自动退回，
         # 显式失败告知用户结论与原因，避免静默成功让用户对结果产生疑问
         if gv.decision != GroupDecision.GROUP_RECYCLE:
             self._emit_non_recycle_failure_log(gv=gv, ticket=ticket)
@@ -695,13 +703,55 @@ class ResourceGroupJudgeService(BaseService):
             return _("    （本组无红线命中场景块；请查看单机日志块【判定结果】说明排查——\n" "      判据探测失败 / 进程状态未知 / 组内结论不一致等）\n")
         return "".join(blocks)
 
-    def _emit_non_recycle_failure_log(self, gv: GroupVerdict, ticket: Ticket) -> None:
-        """非 GROUP_RECYCLE 判决（MANUAL/SKIP/KEEP）下输出失败引导日志（配合 _execute return False）。
+    def _emit_keep_pass_log(self, gv: GroupVerdict) -> None:
+        """GROUP_KEEP 判决下输出保留说明日志（配合 _execute return True）。
 
         设计意图：
-          - 流程的唯一目的是主机退回；GROUP_MANUAL/GROUP_SKIP/GROUP_KEEP 均意味着
+          - GROUP_KEEP 的成因是"F1=YES + F2=YES + F3=YES + F4=YES"，即引用在、元数据全、
+            进程活，属于结论明确的"在役保留"，不需要人工裁决是否退回
+          - 用 INFO 级（而非 ERROR）说明：节点正常通过，本组机器不退回，下游清理段 no-op
+          - 同步列出命中的引用面，便于 DBA 事后核对为何保留
+
+        :param gv: 组决策结果（必须是 GROUP_KEEP）
+        """
+        self.log_info(
+            _(
+                "\n{sep}\n"
+                "本组判定结果为【{decision}】，机器在役不退回，节点正常通过\n"
+                "  原因：{reason}\n"
+                "  说明：本组机器保持现状（进程、路由、DNS/CLB、DBM 记录均不动），\n"
+                "        后续元数据清理 / 机器脚本清理节点将自动跳过，无需任何操作\n"
+                "  命中引用面：{hits}"
+                "\n{sep}"
+            ).format(
+                sep="━" * 60,
+                decision=group_decision_zh(gv.decision.value),
+                reason=extract_decision_reason(gv.reason),
+                hits=self._describe_group_f2_hits(gv),
+            )
+        )
+
+    def _describe_group_f2_hits(self, gv: GroupVerdict) -> str:
+        """汇总组内各机器 F2 命中的引用面白话摘要（GROUP_KEEP 说明日志用）。
+
+        :param gv: 组决策结果
+        :return: 按机器逐行列出 ``ip: 引用面摘要``；无命中信息时返回占位文案
+        """
+        lines: List[str] = []
+        for v in gv.verdicts:
+            f2 = v.facts.f2_traffic
+            hits: str = describe_f2_hit_sources(f2.evidence) if isinstance(f2.evidence, dict) else ""
+            lines.append("        - {}: {}".format(v.unit.ip, hits or _("详见该机 ② 检测项")))
+        return "\n".join(lines)
+
+    def _emit_non_recycle_failure_log(self, gv: GroupVerdict, ticket: Ticket) -> None:
+        """GROUP_MANUAL / GROUP_SKIP 判决下输出失败引导日志（配合 _execute return False）。
+
+        设计意图：
+          - 流程的唯一目的是主机退回；GROUP_MANUAL / GROUP_SKIP 均意味着
             本组主机**不能自动退回**，若静默成功用户会对"机器为什么没退回"产生疑问，
             因此统一显式失败，把结论与原因完整呈现给用户
+            （GROUP_KEEP 属结论明确的在役保留，走 :meth:`_emit_keep_pass_log` 正常通过）
           - bamboo 尚未接入独立的 Pause 人工确认节点，目前用 return False 代替：
               * DBA 在 pipeline UI 看到判定节点 FAILED，点开可读到完整的单机日志块 + 组级结论
               * DBA 确认后可选：处置完外部问题后 \"重试\" / 直接 \"跳过\" 本节点
@@ -709,7 +759,7 @@ class ResourceGroupJudgeService(BaseService):
           - 处置指引按 F2 红线命中面场景化（A 块由 :meth:`_build_hit_guidance_blocks`
             从判据 evidence 组装：DNS 域名 / CLB / 中控路由行 + DROP 命令 / proxy 命中行），
             并显式说明【跳过】= 不做退回、【重试】的适用条件——避免把"判定结论正常"
-            误读成"无需操作"（三种非 RECYCLE 结论均停住，只有人工放行才能走完）
+            误读成"无需操作"（MANUAL / SKIP 两种结论均停住，只有人工放行才能走完）
 
         :param gv: 组决策结果（非 GROUP_RECYCLE）
         :param ticket: 原（父）单据对象（id 用于指引中定位路由写入来历）
@@ -724,18 +774,18 @@ class ResourceGroupJudgeService(BaseService):
                 "  处置指引（按场景对号入座）：\n"
                 "{guidance}"
                 "\n"
-                "  ◆ 节点为何停住：非【整组回收】结论均需人工放行（机器退回是不可逆动作，\n"
-                "     判定节点不做静默通过；流程引擎无暂停原语，以节点失败代替人工确认门）\n"
+                "  ◆ 节点为何停住：需人工裁决的结论（挂起 / 脱离单据管控范围）均需人工放行\n"
+                "     （机器退回是不可逆动作，判定节点不做静默通过；流程引擎无暂停原语，\n"
+                "     以节点失败代替人工确认门）\n"
                 "  ◆ 各结论的出路：\n"
-                "     - GROUP_SKIP（判定到有机器脱离单据管控范围）：结论明确——不退回。\n"
-                "       确认无误后点击【跳过】本节点\n"
-                "     - GROUP_KEEP（判定疑似已对外提供服务）：结论明确——在役不退回。\n"
+                "     - GROUP_SKIP（判定到有机器脱离单据管控范围）：结论明确——无法直接退回。\n"
                 "       确认无误后点击【跳过】本节点\n"
                 "     - GROUP_MANUAL（无法自动裁决是否退回）：\n"
                 "       a) 按上方 A 块处置外部引用/状态后点击【重试】本节点\n"
                 "          → 重新判定 → 达到【整组回收】即自动退回\n"
                 "       b) 确认放弃退回 → 点击【跳过】本节点\n"
                 "     - 【整组回收 GROUP_RECYCLE】：自动继续，无需任何操作\n"
+                "     - 【整组保留 GROUP_KEEP】：节点正常通过不退回，无需任何操作\n"
                 "  ◆ 按钮后果说明：\n"
                 "     - 【跳过】= 对本组机器本次不做退回处理：机器保持现状（进程、路由、\n"
                 "       DNS/CLB、DBM 记录均不动），流程继续收尾；后续如需退回须另行人工处理\n"
