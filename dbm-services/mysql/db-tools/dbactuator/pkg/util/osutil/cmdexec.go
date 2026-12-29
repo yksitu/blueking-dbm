@@ -199,6 +199,24 @@ func StandardShellCommandForExitCode(isSudo bool, param string) (stdoutStr strin
 	return stdout.String(), cmd.ProcessState.ExitCode(), nil
 }
 
+// StandardShellCommandWithStderr 执行 shell 命令, 返回标准输出、标准错误和进程退出码.
+// 与 StandardShellCommandForExitCode 的区别在于把 stderr 单独返回, 调用方可以据此判断
+// 命令是否按预期结束, 而不是只依赖退出码. 命令退出码非 0 时 err 为 *exec.ExitError.
+func StandardShellCommandWithStderr(isSudo bool, param string) (stdoutStr, stderrStr string, exitCode int, err error) {
+	var stdout, stderr bytes.Buffer
+	if isSudo {
+		param = "sudo " + param
+	}
+	cmd := exec.Command("bash", "-c", param)
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err = cmd.Run()
+	if err != nil {
+		return stdout.String(), stderr.String(), cmd.ProcessState.ExitCode(), errors.WithMessage(err, stderr.String())
+	}
+	return stdout.String(), stderr.String(), cmd.ProcessState.ExitCode(), nil
+}
+
 // ComplexCommand 捕获标准错误和标准输出io copy 到需要文件里面
 // 不影响正常的输出
 type ComplexCommand struct {

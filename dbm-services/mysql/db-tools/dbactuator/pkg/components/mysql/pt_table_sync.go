@@ -377,9 +377,27 @@ func (c *PtTableSyncComp) ExecPtTableSync() (err error) {
 		)
 
 		logger.Info("开始修复表 [%s.%s], 执行命令: %s", db, tbl, maskPasswordInCmd(syncCmd, c.Params.SyncPass))
-		output, exitCode, execErr := osutil.StandardShellCommandForExitCode(false, syncCmd)
+		output, stderrOut, exitCode, execErr := osutil.StandardShellCommandWithStderr(false, syncCmd)
 
 		// 6) 精细化处理 exitCode
+		// pt-table-sync 约定的退出码只有 0/1/2/3, 按约定结束时不会向 stderr 写任何内容。
+		// 但脚本顶层未被捕获的 die(含 FATAL 级别的 warning)会由 Perl 解释器直接退出,
+		// 退出码取自当时的 errno($!), 与约定无关。例如缺少 DBD::mysql 模块时,
+		// 加载失败后 errno=ENOENT(2), 退出码恰好是 2, 与"存在差异"完全相同。
+		// 因此 stderr 非空一律判定为工具异常, 不能再依据退出码认定为修复成功,
+		// 否则会把未修复的表标记为已修复, 并错误地清理 checksum 差异记录。
+		if strings.TrimSpace(stderrOut) != "" {
+			logger.Error(
+				"表 [%s.%s] pt-table-sync 异常退出, exitCode=%d, stderr=%s, stdout=%s",
+				db, tbl, exitCode, stderrOut, output,
+			)
+			c.appendRepairResult(
+				db, tbl, repairStatusFailed,
+				fmt.Sprintf("pt-table-sync 异常退出(未按预期完成修复), exitCode=%d, 错误信息: %s", exitCode, stderrOut),
+				chunks, exitCode,
+			)
+			continue
+		}
 		switch exitCode {
 		case 0:
 			// exitCode=0 表示 pt-table-sync 未发现实际不一致的行,
