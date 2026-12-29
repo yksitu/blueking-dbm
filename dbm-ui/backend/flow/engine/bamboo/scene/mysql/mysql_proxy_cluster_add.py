@@ -15,19 +15,16 @@ from typing import Any, Dict, List, Optional
 
 from django.utils.translation import gettext as _
 
-from backend.configuration.constants import DBType
 from backend.constants import IP_PORT_DIVIDER
-from backend.db_meta.enums import ClusterType, InstanceStatus
+from backend.db_meta.api.db_module.version import get_layer_package
+from backend.db_meta.enums import AccessLayer, ClusterType, InstanceStatus
 from backend.db_meta.exceptions import ClusterNotExistException
 from backend.db_meta.models import Cluster, ProxyInstance
-from backend.db_package.constants import PackageType
-from backend.db_package.models import Package
 from backend.flow.consts import DnsOpType
 from backend.flow.engine.bamboo.scene.common.builder import Builder, SubBuilder
 from backend.flow.engine.bamboo.scene.common.entrys_manager import BuildEntrysManageSubflow
-from backend.flow.engine.bamboo.scene.common.get_file_list import GetFileList
+from backend.flow.engine.bamboo.scene.common.get_file_list import GetFileListV2
 from backend.flow.engine.bamboo.scene.mysql.common.common_sub_flow import init_machine_sub_flow
-from backend.flow.engine.bamboo.scene.mysql.common.exceptions import ProxyFlowFailedException
 from backend.flow.engine.bamboo.scene.mysql.deploy_peripheraltools.departs import DeployPeripheralToolsDepart
 from backend.flow.engine.bamboo.scene.mysql.deploy_peripheraltools.subflow import standardize_mysql_cluster_subflow
 from backend.flow.plugins.components.collections.mysql.clone_proxy_client_in_backend import (
@@ -95,35 +92,19 @@ class MySQLProxyClusterAddFlow(object):
         self.data = data
 
     @staticmethod
-    def get_proxy_pkg_id_for_cluster(cluster_id: int) -> int:
+    def get_proxy_pkg_id_for_module(db_module_id: int) -> int:
+        """按 DB 模块接入层绑定的版本，获取待添加 proxy 节点的介质包 ID。
+
+        新增 proxy 的版本跟随模块绑定版本，不再参考集群内已有 proxy 的版本。
+
+        :param db_module_id: 集群所属的 DB 模块 ID，必填
+        :return: int，proxy 介质包 ID；同一台新 proxy 机器对应多个集群时，取第一个集群的模块
+
+        边界 / 异常：
+          - 模块接入层未绑定版本      -> 抛 DBModuleVersionNotSetException，提示需要先添加版本
+          - 绑定版本下没有介质包      -> 抛 DBModuleVersionException
         """
-        根据已存在的proxy机器，获取待添加proxy节点版本介质包
-        @param cluster_id: 集群ID
-        """
-        cluster = Cluster.objects.get(id=cluster_id)
-        all_proxys = cluster.proxyinstance_set.all()
-
-        no_version_proxys = []
-        for proxy in all_proxys:
-            if not proxy.version:
-                # 有没有写入版本信息proxy实例，收集起来，统一返回
-                no_version_proxys.append(proxy.machine.ip)
-        if no_version_proxys:
-            raise ProxyFlowFailedException(_("检查到以下的proxy机器没有录入到版本信息:{}，请检查".format(no_version_proxys)))
-
-        # 判断版本是否统一
-        cluster_proxy_version_set = {p.version for p in all_proxys}
-        if len(cluster_proxy_version_set) > 1:
-            # 如果返回集合长度大于，则说明集群的proxy的版本存在多个，也需要人为介入
-            raise ProxyFlowFailedException(
-                _("检查到集群所有的proxy录入多个版本信息:{}，请检查".format([p.machine.ip for p in all_proxys]))
-            )
-
-        # 根据参考proxy节点
-        # 返回对应的 package id
-        return Package.get_package_for_version_no(
-            db_type=DBType.MySQL, pkg_type=PackageType.MySQLProxy, version_no=str(cluster_proxy_version_set.pop())
-        ).id
+        return get_layer_package(db_module_id, AccessLayer.PROXY).id
 
     @staticmethod
     def __get_proxy_install_ports(cluster_ids: list) -> list:
@@ -203,8 +184,8 @@ class MySQLProxyClusterAddFlow(object):
         │                                                                     │
         │ 单个子流程顺序如下：                                                │
         │   0. 准备阶段：                                                     │
-        │      - 计算 target_proxy_pkg_id（proxy 安装介质，按集群内已有 proxy│
-        │        的版本决定，要求集群内 proxy 版本必须统一）                  │
+        │      - 计算 target_proxy_pkg_id（proxy 安装介质，按集群所属 DB 模块绑定的│
+        │        版本决定，模块未绑定版本时流程失败）                              │
         │      - 计算 proxy_ports（每个集群已有 proxy 的端口，新 proxy 沿用）│
         │      - init_machine_sub_flow：新机器系统初始化（sys_init / 环境   │
         │        检查 / yum 安装 perl 等）                                    │
@@ -241,8 +222,9 @@ class MySQLProxyClusterAddFlow(object):
         for info in self.data["infos"]:
             # ---------- 准备阶段 ----------
             # 拼接子流程需要全局参数
-            # 获取第一个集群信息，作为按照介质包的依据，因为校验通过后 info["cluster_ids"] 属于同组共享集群，理论上版本都一致
-            info["target_proxy_pkg_id"] = self.get_proxy_pkg_id_for_cluster(info["cluster_ids"][0])
+            # 获取第一个集群的模块信息作为介质包依据：info["cluster_ids"] 属于同组共享集群，同机部署的集群模块一致
+            db_module_id: int = Cluster.objects.get(id=info["cluster_ids"][0]).db_module_id
+            target_proxy_pkg_id: int = self.get_proxy_pkg_id_for_module(db_module_id)
 
             # 深拷贝 data 作为子流程上下文，剥离 infos 避免上下文过大
             sub_flow_context = copy.deepcopy(self.data)
@@ -283,8 +265,7 @@ class MySQLProxyClusterAddFlow(object):
 
             # ==================== 阶段1：机器维度 安装 proxy ====================
             # 阶段1 已机器维度，安装先上架的proxy实例
-            # 获取第一个集群信息，作为按照介质包的依据，因为校验通过后 info["cluster_ids"] 属于同组共享集群，理论上版本都一致
-            info["target_proxy_pkg_id"] = self.get_proxy_pkg_id_for_cluster(info["cluster_ids"][0])
+            # 介质包在准备阶段已按模块绑定版本计算（target_proxy_pkg_id）
 
             # 阶段1.1：下发 proxy 安装介质（二进制包）到所有新 proxy 机器
             sub_pipeline.add_act(
@@ -294,9 +275,7 @@ class MySQLProxyClusterAddFlow(object):
                     DownloadMediaKwargs(
                         bk_cloud_id=int(info["new_proxies"][0]["bk_cloud_id"]),
                         exec_ip=[i["ip"] for i in info["new_proxies"]],
-                        file_list=GetFileList(db_type=DBType.MySQL).mysql_proxy_upgrade_package(
-                            info["target_proxy_pkg_id"]
-                        ),
+                        file_list=GetFileListV2().mysql_proxy_install_package_with_module(db_module_id),
                     )
                 ),
             )
@@ -307,7 +286,7 @@ class MySQLProxyClusterAddFlow(object):
             exec_act_kwargs.get_mysql_payload_func = MysqlActPayload.get_install_proxy_for_add_payload.__name__
             for new_proxy in info["new_proxies"]:
                 exec_act_kwargs.exec_ip = new_proxy["ip"]
-                exec_act_kwargs.component_kwargs = {"pkg_id": info["target_proxy_pkg_id"]}
+                exec_act_kwargs.component_kwargs = {"pkg_id": target_proxy_pkg_id}
                 acts_list.append(
                     {
                         "act_name": _("安装proxy实例[{}]".format(new_proxy["ip"])),
@@ -443,7 +422,7 @@ class MySQLProxyClusterAddFlow(object):
                             "proxy_ports": sub_flow_context["proxy_ports"],
                             "cluster_ids": info["cluster_ids"],
                             "created_by": self.data["created_by"],
-                            "target_proxy_pkg_id": info["target_proxy_pkg_id"],
+                            "target_proxy_pkg_id": target_proxy_pkg_id,
                         },
                     )
                 ),

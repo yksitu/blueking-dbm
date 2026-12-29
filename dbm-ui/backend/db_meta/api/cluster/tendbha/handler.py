@@ -14,12 +14,11 @@ from typing import Dict, List
 from django.db import transaction
 from django.utils.translation import gettext as _
 
-from backend.configuration.constants import DBType
 from backend.core.encrypt.constants import AsymmetricCipherConfigType
 from backend.core.encrypt.handlers import AsymmetricHandler
 from backend.db_meta import api
 from backend.db_meta.api.cluster.base.handler import ClusterHandler
-from backend.db_meta.api.db_module.version import get_layer_package_or_latest
+from backend.db_meta.api.db_module.version import get_layer_package
 from backend.db_meta.enums import (
     AccessLayer,
     ClusterType,
@@ -35,7 +34,6 @@ from backend.db_meta.models import StorageInstance
 from backend.db_meta.models.extra_process import ExtraProcessInstance
 from backend.db_package.models import Package
 from backend.db_services.dbbase.cluster.tags import add_cluster_tag_keys
-from backend.flow.consts import MediumEnum
 from backend.flow.engine.bamboo.scene.common.get_real_version import get_mysql_real_version, get_proxy_real_version
 from backend.flow.utils.cc_manage import CcManage
 from backend.flow.utils.mysql.mysql_module_operate import MysqlCCTopoOperator
@@ -102,20 +100,8 @@ class TenDBHAClusterHandler(ClusterHandler):
 
         # 录入机器对应的集群信息
         new_clusters = []
-        mysql_pkg = get_layer_package_or_latest(
-            db_module_id,
-            AccessLayer.STORAGE,
-            version=major_version,
-            pkg_type=MediumEnum.MySQL,
-            db_type=DBType.MySQL,
-        )
-        proxy_pkg = get_layer_package_or_latest(
-            db_module_id,
-            AccessLayer.PROXY,
-            version=MediumEnum.Latest,
-            pkg_type=MediumEnum.MySQLProxy,
-            db_type=DBType.MySQL,
-        )
+        mysql_pkg = get_layer_package(db_module_id, AccessLayer.STORAGE)
+        proxy_pkg = get_layer_package(db_module_id, AccessLayer.PROXY)
         proxy_real_ver = get_proxy_real_version(proxy_pkg.name)
         mysql_real_ver = get_mysql_real_version(mysql_pkg.name)
 

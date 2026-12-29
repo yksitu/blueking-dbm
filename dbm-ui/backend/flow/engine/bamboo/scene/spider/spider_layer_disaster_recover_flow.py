@@ -140,7 +140,7 @@ class TenDBClusterSpiderLayerDisasterRecoverFlow(TenDBClusterAddNodesFlow, TenDB
     }
 
     备注：
-    - pkg_id 无需传入，流程内通过 get_spider_pkg_id_for_layer_disaster_recover 自动解析。
+    - pkg_id 无需传入，流程内通过 get_spider_pkg_id_for_layer_disaster_recover 按集群所属 DB 模块绑定的版本自动解析。
     - master_new 与 slave_new 不可有重叠 IP（同一台机器不能既装 master 又装 slave），由 Validator 阻断。
     - 仅恢复 slave 时 Validator 已通过 L1+L3 双层校验中控（DBMeta RUNNING + DRS 探活）。
     - 权限恢复只取 spider master 角色的 grant 备份，按 spider_port 恢复；TDBCTL 权限不恢复。

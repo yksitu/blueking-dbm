@@ -19,16 +19,16 @@ from django.utils.translation import gettext as _
 
 from backend.configuration.constants import DBType
 from backend.constants import IP_PORT_DIVIDER
-from backend.db_meta.api.db_module.version import get_layer_package_or_latest
+from backend.db_meta.api.db_module.version import get_layer_package
 from backend.db_meta.enums import AccessLayer, ClusterType, InstanceRole, InstanceStatus
 from backend.db_meta.exceptions import ClusterNotExistException
 from backend.db_meta.models import Cluster, ProxyInstance
 from backend.db_package.constants import PackageType
 from backend.db_package.models import Package
-from backend.flow.consts import DnsOpType, MediumEnum
+from backend.flow.consts import DnsOpType
 from backend.flow.engine.bamboo.scene.common.builder import Builder, SubBuilder
 from backend.flow.engine.bamboo.scene.common.entrys_manager import BuildEntrysManageSubflow
-from backend.flow.engine.bamboo.scene.common.get_file_list import GetFileList
+from backend.flow.engine.bamboo.scene.common.get_file_list import GetFileList, GetFileListV2
 from backend.flow.engine.bamboo.scene.mysql.common.common_sub_flow import init_machine_sub_flow
 from backend.flow.engine.bamboo.scene.mysql.common.exceptions import ProxyFlowFailedException
 from backend.flow.engine.bamboo.scene.mysql.deploy_peripheraltools.departs import DeployPeripheralToolsDepart
@@ -121,17 +121,21 @@ class MySQLProxyRescueFlow(object):
     # ------------------------------------------------------------------ #
 
     @staticmethod
-    def _get_proxy_pkg_id(cluster_id: int, specified_version: str = None) -> int:
-        """
-        根据集群已存在的 proxy 获取待安装 proxy 节点版本介质包
+    def _get_proxy_pkg_id(db_module_id: int, specified_version: Optional[str] = None) -> int:
+        """获取待安装 proxy 节点的介质包 ID。
 
-        支持三种场景：
-        1. 指定版本：使用指定的版本
-        2. 有旧 Proxy 元数据：使用旧 Proxy 的版本
-        3. 没有旧 Proxy 元数据：使用模块绑定的 proxy 版本，模块还没设置版本时使用最新版本
+        支持两种场景：
+        1. 指定版本：按指定的版本号精确匹配介质包
+        2. 未指定版本：使用集群所属 DB 模块接入层绑定的 proxy 版本
 
-        @param cluster_id: 集群ID
-        @param specified_version: 用户指定的版本（可选）
+        :param db_module_id: 集群所属的 DB 模块 ID，必填
+        :param specified_version: 用户指定的 proxy 版本号，可选；为空时走模块绑定版本
+        :return: int，proxy 介质包 ID
+
+        边界 / 异常：
+          - 指定版本没有对应介质包              -> 抛异常（由 Package.get_package_for_version_no 抛出）
+          - 未指定版本且模块接入层未绑定版本    -> 抛 DBModuleVersionNotSetException，提示需要先添加版本
+          - 模块绑定版本下没有介质包            -> 抛 DBModuleVersionException
         """
         if specified_version:
             logger.info(_("使用用户指定的 Proxy 版本: {}").format(specified_version))
@@ -139,27 +143,8 @@ class MySQLProxyRescueFlow(object):
                 db_type=DBType.MySQL, pkg_type=PackageType.MySQLProxy, version_no=specified_version
             ).id
 
-        cluster = Cluster.objects.get(id=cluster_id)
-        all_proxies = cluster.proxyinstance_set.all()
-
-        if not all_proxies.exists():
-            proxy_pkg = get_layer_package_or_latest(
-                cluster.db_module_id,
-                AccessLayer.PROXY,
-                version=MediumEnum.Latest,
-                pkg_type=PackageType.MySQLProxy,
-                db_type=DBType.MySQL,
-            )
-            logger.warning(_("集群没有任何 Proxy 记录，将使用 Proxy 介质包: {}").format(proxy_pkg.name))
-            return proxy_pkg.id
-
-        cluster_proxy_version_set = {p.version for p in all_proxies}
-        proxy_version = cluster_proxy_version_set.pop()
-        logger.info(_("使用旧 Proxy 的版本: {}").format(proxy_version))
-
-        return Package.get_package_for_version_no(
-            db_type=DBType.MySQL, pkg_type=PackageType.MySQLProxy, version_no=str(proxy_version)
-        ).id
+        logger.info(_("未指定 Proxy 版本，使用 DB 模块 {} 绑定的 proxy 版本").format(db_module_id))
+        return get_layer_package(db_module_id, AccessLayer.PROXY).id
 
     @staticmethod
     def _get_proxy_port(cluster_id: int, info: dict) -> int:
@@ -216,7 +201,7 @@ class MySQLProxyRescueFlow(object):
             )
         )
 
-        target_proxy_pkg_id = self._get_proxy_pkg_id(cluster_id, specified_version)
+        target_proxy_pkg_id = self._get_proxy_pkg_id(cluster.db_module_id, specified_version)
         proxy_port = self._get_proxy_port(cluster_id, info)
 
         # 子流程上下文：合并顶层参数与本 info（info 字段优先），并移除 infos 键
@@ -248,6 +233,12 @@ class MySQLProxyRescueFlow(object):
             )
         )
 
+        # 指定版本时下发的包可能与模块绑定的包不同，按 pkg_id 下发；否则按模块绑定版本下发
+        proxy_file_list: List[str] = (
+            GetFileList(db_type=DBType.MySQL).mysql_proxy_upgrade_package(target_proxy_pkg_id)
+            if specified_version
+            else GetFileListV2().mysql_proxy_install_package_with_module(cluster.db_module_id)
+        )
         install_sub.add_act(
             act_name=_("下发 Proxy 安装介质"),
             act_component_code=TransFileComponent.code,
@@ -255,7 +246,7 @@ class MySQLProxyRescueFlow(object):
                 DownloadMediaKwargs(
                     bk_cloud_id=new_proxies[0]["bk_cloud_id"],
                     exec_ip=[p["ip"] for p in new_proxies],
-                    file_list=GetFileList(db_type=DBType.MySQL).mysql_proxy_upgrade_package(target_proxy_pkg_id),
+                    file_list=proxy_file_list,
                 )
             ),
         )

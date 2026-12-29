@@ -17,15 +17,14 @@ from django.utils.translation import gettext as _
 
 from backend.configuration.constants import DBType
 from backend.constants import IP_PORT_DIVIDER
-from backend.db_meta.enums import ClusterType
+from backend.db_meta.api.db_module.version import get_layer_package
+from backend.db_meta.enums import AccessLayer, ClusterType
 from backend.db_meta.exceptions import ClusterNotExistException
 from backend.db_meta.models import Cluster, ProxyInstance
-from backend.db_package.constants import PackageType
-from backend.db_package.models import Package
 from backend.flow.consts import DnsOpType, InstanceStatus
 from backend.flow.engine.bamboo.scene.common.builder import Builder, SubBuilder
 from backend.flow.engine.bamboo.scene.common.entrys_manager import BuildEntrysManageSubflow
-from backend.flow.engine.bamboo.scene.common.get_file_list import GetFileList
+from backend.flow.engine.bamboo.scene.common.get_file_list import GetFileList, GetFileListV2
 from backend.flow.engine.bamboo.scene.mysql.common.common_sub_flow import init_machine_sub_flow
 from backend.flow.engine.bamboo.scene.mysql.common.exceptions import ProxyFlowFailedException
 from backend.flow.engine.bamboo.scene.mysql.deploy_peripheraltools.departs import DeployPeripheralToolsDepart
@@ -156,21 +155,19 @@ class MySQLProxyClusterSwitchFlow(object):
         return {**ticket_data, "infos": new_infos}
 
     @staticmethod
-    def get_proxy_pkg_id_for_origin_proxy(origin_proxy_ip: str, bk_cloud_id: int):
-        """
-        根据已存在的proxy机器，获取待添加proxy节点版本介质包
-        @param origin_proxy_ip: 参考proxy ip, 必须参数
-        @param bk_cloud_id: 云区域ID
-        """
+    def get_proxy_pkg_id_for_module(db_module_id: int) -> int:
+        """按 DB 模块接入层绑定的版本，获取替换上来的 proxy 节点介质包 ID。
 
-        # 根据参考proxy节点
-        # 返回对应的 package id
-        version_no = (
-            ProxyInstance.objects.filter(machine__ip=origin_proxy_ip, machine__bk_cloud_id=bk_cloud_id).first().version
-        )
-        return Package.get_package_for_version_no(
-            db_type=DBType.MySQL, pkg_type=PackageType.MySQLProxy, version_no=version_no
-        ).id
+        新 proxy 的版本跟随模块绑定版本，不再沿用被替换 proxy 的版本。
+
+        :param db_module_id: 集群所属的 DB 模块 ID，必填
+        :return: int，proxy 介质包 ID；同一台新 proxy 机器对应多个集群时，取第一个集群的模块
+
+        边界 / 异常：
+          - 模块接入层未绑定版本      -> 抛 DBModuleVersionNotSetException，提示需要先添加版本
+          - 绑定版本下没有介质包      -> 抛 DBModuleVersionException
+        """
+        return get_layer_package(db_module_id, AccessLayer.PROXY).id
 
     @staticmethod
     def __get_proxy_install_ports(cluster_ids: list) -> list:
@@ -300,9 +297,9 @@ class MySQLProxyClusterSwitchFlow(object):
 
             # 阶段1 已机器维度，安装先上架的proxy实例
             # 计算出新机器所需要安装的介质包ID，并赋值到info结构体
-            info["target_proxy_pkg_id"] = self.get_proxy_pkg_id_for_origin_proxy(
-                info["origin_proxy"]["ip"], int(info["origin_proxy"]["bk_cloud_id"])
-            )
+            # 版本跟随集群所属 DB 模块绑定的版本；一台新 proxy 机器对应多个集群时，取第一个集群的模块
+            db_module_id: int = Cluster.objects.get(id=info["cluster_ids"][0]).db_module_id
+            target_proxy_pkg_id: int = self.get_proxy_pkg_id_for_module(db_module_id)
             sub_pipeline.add_act(
                 act_name=_("下发proxy安装介质"),
                 act_component_code=TransFileComponent.code,
@@ -310,15 +307,13 @@ class MySQLProxyClusterSwitchFlow(object):
                     DownloadMediaKwargs(
                         bk_cloud_id=info["target_proxy"]["bk_cloud_id"],
                         exec_ip=info["target_proxy"]["ip"],
-                        file_list=GetFileList(db_type=DBType.MySQL).mysql_proxy_upgrade_package(
-                            pkg_id=info["target_proxy_pkg_id"]
-                        ),
+                        file_list=GetFileListV2().mysql_proxy_install_package_with_module(db_module_id),
                     )
                 ),
             )
 
             exec_act_kwargs.get_mysql_payload_func = MysqlActPayload.get_install_proxy_for_add_payload.__name__
-            exec_act_kwargs.component_kwargs = {"pkg_id": info["target_proxy_pkg_id"]}
+            exec_act_kwargs.component_kwargs = {"pkg_id": target_proxy_pkg_id}
             sub_pipeline.add_act(
                 act_name=_("部署proxy实例"),
                 act_component_code=ExecuteDBActuatorScriptComponent.code,
@@ -438,7 +433,7 @@ class MySQLProxyClusterSwitchFlow(object):
                             "proxy_ports": sub_flow_context["proxy_ports"],
                             "cluster_ids": info["cluster_ids"],
                             "created_by": self.data["created_by"],
-                            "target_proxy_pkg_id": info["target_proxy_pkg_id"],
+                            "target_proxy_pkg_id": target_proxy_pkg_id,
                             "template_proxy_ip": info["origin_proxy"]["ip"],
                         },
                     )

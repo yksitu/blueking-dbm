@@ -15,30 +15,21 @@ from typing import Any, Dict, List, Optional
 
 from django.utils.translation import gettext as _
 
-from backend.configuration.constants import DBType
 from backend.constants import IP_PORT_DIVIDER
-from backend.db_meta.enums import TenDBClusterSpiderRole
+from backend.db_meta.api.db_module.version import get_layer_package
+from backend.db_meta.enums import AccessLayer, TenDBClusterSpiderRole
 from backend.db_meta.exceptions import ClusterNotExistException
 from backend.db_meta.models import Cluster, ProxyInstance
-from backend.db_package.constants import PackageType
-from backend.db_package.models import Package
 from backend.flow.engine.bamboo.scene.common.builder import Builder, SubBuilder
 from backend.flow.engine.bamboo.scene.mysql.deploy_peripheraltools.subflow import standardize_mysql_cluster_subflow
 from backend.flow.engine.bamboo.scene.spider.common.common_sub_flow import (
     add_spider_masters_sub_flow,
     add_spider_slaves_sub_flow,
 )
-from backend.flow.engine.bamboo.scene.spider.common.exceptions import (
-    NormalSpiderFlowException,
-    NoSpiderVersionException,
-)
-from backend.flow.engine.bamboo.scene.spider.validate.exception import SpiderCountFailedException
+from backend.flow.engine.bamboo.scene.spider.common.exceptions import NormalSpiderFlowException
 from backend.flow.engine.validate.base_validate import BaseValidator
 from backend.flow.engine.validate.exceptions import CheckDisasterToleranceException
 from backend.flow.plugins.components.collections.mysql.flow_output_summary import MysqlFlowOutputSummaryComponent
-from backend.flow.plugins.components.collections.spider.check_if_normal_for_cluster import (
-    CheckIfNormalSpiderNodeComponent,
-)
 from backend.flow.plugins.components.collections.spider.spider_db_meta import SpiderDBMetaComponent
 from backend.flow.utils.mysql.flow_output_presets.instance_change import InstanceChangeAction
 from backend.flow.utils.mysql.mysql_act_dataclass import DBMetaOPKwargs
@@ -83,36 +74,19 @@ class TenDBClusterAddNodesFlow(object):
         self.data = data
 
     @staticmethod
-    def get_spider_pkg_id_for_cluster(cluster_id: int, add_spider_role: TenDBClusterSpiderRole):
+    def get_spider_pkg_id_for_module(db_module_id: int) -> int:
+        """按 DB 模块接入层绑定的版本，获取待添加 spider 节点的介质包 ID。
+
+        新增 spider 的版本跟随模块绑定版本，不再参考集群内已有 spider 的版本。
+
+        :param db_module_id: 集群所属的 DB 模块 ID，必填
+        :return: int，spider 介质包 ID
+
+        边界 / 异常：
+          - 模块接入层未绑定版本      -> 抛 DBModuleVersionNotSetException，提示需要先添加版本
+          - 绑定版本下没有介质包      -> 抛 DBModuleVersionException
         """
-        根据传入的集群ID，推断出扩容接入层需要安装的版本介质包
-        这里是推算，是按照不同角色进行聚合计算得出的
-        @param cluster_id 集群ID
-        @param add_spider_role: 这次添加的spider角色
-        """
-        cluster = Cluster.objects.get(id=cluster_id)
-        all_spiders = cluster.proxyinstance_set.filter(tendbclusterspiderext__spider_role=add_spider_role)
-
-        no_version_spiders = []
-        for spider in all_spiders:
-            if not spider.version:
-                # 有没有写入版本信息proxy实例，收集起来，统一返回
-                no_version_spiders.append(spider.machine.ip)
-        if no_version_spiders:
-            raise NoSpiderVersionException(_("检查到以下的{}机器没有录入到版本信息:{}，请检查".format(add_spider_role, no_version_spiders)))
-
-        # 判断版本是否统一
-        cluster_proxy_version_set = {p.version for p in all_spiders}
-        if len(cluster_proxy_version_set) > 1:
-            # 如果返回集合长度大于，则说明集群的proxy的版本存在多个，也需要人为介入
-            raise SpiderCountFailedException(
-                _("检查到集群所有的{}录入多个版本信息:{}，请检查".format(add_spider_role, [p.machine.ip for p in all_spiders]))
-            )
-
-        # 返回对应的 package id
-        return Package.get_package_for_version_no(
-            db_type=DBType.MySQL, pkg_type=PackageType.Spider, version_no=str(cluster_proxy_version_set.pop())
-        ).id
+        return get_layer_package(db_module_id, AccessLayer.PROXY).id
 
     @staticmethod
     def _build_add_items(
@@ -179,7 +153,9 @@ class TenDBClusterAddNodesFlow(object):
         pipeline = Builder(root_id=self.root_id, data=self.data)
         sub_pipelines = []
         for info in self.data["infos"]:
-            spider_pkg_id = self.get_spider_pkg_id_for_cluster(int(info["cluster_id"]), info["add_spider_role"])
+            # spider 版本跟随集群所属 DB 模块绑定的版本
+            db_module_id: int = Cluster.objects.get(id=int(info["cluster_id"])).db_module_id
+            spider_pkg_id: int = self.get_spider_pkg_id_for_module(db_module_id)
             sub_pipelines.append(
                 self.add_spider_nodes_with_cluster(
                     cluster_id=info["cluster_id"],
@@ -475,31 +451,3 @@ class TenDBClusterAddNodesFlow(object):
             )
 
         return sub_pipeline.build_sub_process(sub_name=_("[{}]添加spider-slave节点流程".format(cluster.name)))
-
-    def revoke_flow(self):
-        """
-        定义TenDB Cluster扩容接入层流程出现异常，终止的流程
-        主要逻辑是根据单据终止后，哪些新机器可以进入主机退回流程中
-        """
-        revoke_pipeline = Builder(root_id=self.root_id, data=self.data)
-
-        acts_list = []
-        for info in self.data["infos"]:
-            acts_list.append(
-                {
-                    "act_name": _("集群ID[{}]计算回收主机".format(info["cluster_id"])),
-                    "act_component_code": CheckIfNormalSpiderNodeComponent.code,
-                    "kwargs": asdict(
-                        CheckIfNormalSpiderNodeComponent.kwargs(
-                            cluster_id=info["cluster_id"],
-                            spider_hosts=info["spider_ip_list"],
-                            spider_role=info["add_spider_role"],
-                            resource_spec=info["resource_spec"],
-                            created_by=self.data["created_by"],
-                        )
-                    ),
-                }
-            )
-
-        revoke_pipeline.add_parallel_acts(acts_list=acts_list)
-        revoke_pipeline.run_pipeline()

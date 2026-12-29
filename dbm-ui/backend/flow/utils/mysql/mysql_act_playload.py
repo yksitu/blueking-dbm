@@ -21,12 +21,11 @@ from django.conf import settings
 from django.utils.translation import gettext as _
 
 from backend import env
-from backend.configuration.constants import DBType
 from backend.constants import IP_PORT_DIVIDER
 from backend.core.consts import BK_PKG_INSTALL_PATH
 from backend.core.encrypt.constants import AsymmetricCipherConfigType
 from backend.core.encrypt.handlers import AsymmetricHandler
-from backend.db_meta.api.db_module.version import get_layer_package_or_latest
+from backend.db_meta.api.db_module.version import get_layer_package
 from backend.db_meta.enums import AccessLayer, InstanceInnerRole, MachineType, TenDBClusterSpiderRole
 from backend.db_meta.exceptions import DBMetaException
 from backend.db_meta.models import Cluster, Machine, StorageInstanceTuple
@@ -244,13 +243,7 @@ class MysqlActPayload(PayloadHandler, ProxyActPayload, TBinlogDumperActPayload):
                 db_version=db_version,
             )
         if with_module:
-            mysql_pkg = get_layer_package_or_latest(
-                self.db_module_id,
-                AccessLayer.STORAGE,
-                version=db_version,
-                pkg_type=MediumEnum.MySQL,
-                db_type=DBType.MySQL,
-            )
+            mysql_pkg = get_layer_package(self.db_module_id, AccessLayer.STORAGE)
         else:
             mysql_pkg = Package.get_latest_package(version=db_version, pkg_type=MediumEnum.MySQL)
         if self.cluster.get("pkg_id"):
@@ -328,13 +321,7 @@ class MysqlActPayload(PayloadHandler, ProxyActPayload, TBinlogDumperActPayload):
             pkg_id = self.cluster["pkg_id"]
             spider_pkg = Package.objects.get(id=pkg_id, pkg_type=MediumEnum.Spider)
         elif with_module:
-            spider_pkg = get_layer_package_or_latest(
-                self.db_module_id,
-                AccessLayer.PROXY,
-                version=spider_version,
-                pkg_type=MediumEnum.Spider,
-                db_type=DBType.MySQL,
-            )
+            spider_pkg = get_layer_package(self.db_module_id, AccessLayer.PROXY)
         else:
             spider_pkg = Package.get_latest_package(version=spider_version, pkg_type=MediumEnum.Spider)
         version_no = get_spider_real_version(spider_pkg.name)

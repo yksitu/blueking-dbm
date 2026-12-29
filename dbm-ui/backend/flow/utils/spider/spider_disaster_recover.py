@@ -10,34 +10,29 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from django.utils.translation import gettext as _
 
 from backend.components import DRSApi
-from backend.configuration.constants import DBType
 from backend.constants import IP_PORT_DIVIDER
-from backend.db_meta.enums import InstanceStatus, TenDBClusterSpiderRole
+from backend.db_meta.api.db_module.version import get_layer_package
+from backend.db_meta.enums import AccessLayer, InstanceStatus, TenDBClusterSpiderRole
 from backend.db_meta.models import Cluster, ProxyInstance, StorageInstance, TenDBClusterStorageSet
-from backend.db_package.constants import PackageType
-from backend.db_package.models import Package
-from backend.flow.consts import MediumEnum
 
 logger = logging.getLogger("flow")
 
 
 def get_spider_pkg_id_for_layer_disaster_recover(cluster: Cluster, bk_biz_id: int) -> int:
+    """接入层容灾恢复时，待重建 spider 节点使用的介质包 ID。
+
+    spider 版本跟随集群所属 DB 模块接入层绑定的版本，
+    不再按现有 spider_master 的版本取包，也没有“取最新包”的兜底分支。
+
+    :param cluster: 待恢复的集群对象，必填
+    :param bk_biz_id: 业务 ID；保留该参数只为兼容现有调用方，函数体内不使用
+    :return: int，spider 介质包 ID
+
+    边界 / 异常：
+      - 模块接入层未绑定版本      -> 抛 DBModuleVersionNotSetException，提示需要先添加版本
+      - 绑定版本下没有介质包      -> 抛 DBModuleVersionException
     """
-    优先用元数据 spider_master 版本号解析介质包；若无版本则取 Spider 最新可用包。
-    """
-    masters = cluster.proxyinstance_set.filter(
-        tendbclusterspiderext__spider_role=TenDBClusterSpiderRole.SPIDER_MASTER.value,
-    )
-    versions = {p.version for p in masters if p.version}
-    if len(versions) == 1:
-        return Package.get_package_for_version_no(
-            db_type=DBType.MySQL, pkg_type=PackageType.Spider, version_no=str(versions.pop())
-        ).id
-    return Package.get_latest_package(
-        version=MediumEnum.Latest.value,
-        pkg_type=PackageType.Spider,
-        bk_biz_id=bk_biz_id,
-    ).id
+    return get_layer_package(cluster.db_module_id, AccessLayer.PROXY).id
 
 
 def resolve_spider_ctl_ports(

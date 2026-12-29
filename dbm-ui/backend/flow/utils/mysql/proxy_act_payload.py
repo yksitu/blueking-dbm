@@ -12,8 +12,7 @@ import logging
 
 from backend.components import DBConfigApi
 from backend.components.dbconfig.constants import FormatType, LevelName
-from backend.configuration.constants import DBType
-from backend.db_meta.api.db_module.version import get_layer_package_or_latest
+from backend.db_meta.api.db_module.version import get_layer_package
 from backend.db_meta.enums import AccessLayer, InstanceInnerRole, InstanceStatus
 from backend.db_meta.exceptions import MasterInstanceNotExistException
 from backend.db_meta.models import Cluster, StorageInstance
@@ -54,13 +53,7 @@ class ProxyActPayload(object):
         拼接安装proxy的payload参数, 集群部署专属
         """
         if with_module:
-            proxy_pkg = get_layer_package_or_latest(
-                self.db_module_id,
-                AccessLayer.PROXY,
-                version=MediumEnum.Latest,
-                pkg_type=MediumEnum.MySQLProxy,
-                db_type=DBType.MySQL,
-            )
+            proxy_pkg = get_layer_package(self.db_module_id, AccessLayer.PROXY)
         else:
             proxy_pkg = Package.get_latest_package(version=MediumEnum.Latest, pkg_type=MediumEnum.MySQLProxy)
         return {

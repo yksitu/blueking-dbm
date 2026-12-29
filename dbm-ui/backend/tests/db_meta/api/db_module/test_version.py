@@ -22,7 +22,6 @@ from backend.db_meta.api.db_module.version import (
     check_deploy_package,
     describe_module_version,
     get_layer_package,
-    get_layer_package_or_latest,
     get_module_layer_version,
     get_module_versions,
     storage_version_series,
@@ -93,7 +92,7 @@ def _layer(version: DBVersion, permit_os) -> dict:
 
 class TestDBModuleComponentVersion:
     def test_create_ha_follow_and_fixed(self):
-        backend = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32.0.0.1", ["tlinux-3.2"])
+        backend = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32-0.0.1", ["tlinux-3.2"])
         proxy = _make_version(MediumEnum.MySQLProxy.value, "Proxy-2.x", "2.1.0.0.0.1", ["tlinux-3.2", "tlinux-4"])
         created = api.db_module.create(
             bk_biz_id=constant.BK_BIZ_ID,
@@ -110,7 +109,7 @@ class TestDBModuleComponentVersion:
         assert module.current_db_version[MachineType.PROXY.value].permit_os == ("tlinux-3.2",)
         info = created["db_version_info"]
         assert info[MachineType.BACKEND.value]["effective_permit_os"] == ["tlinux-3.2"]
-        assert info[MachineType.BACKEND.value]["distribution"] == "TXSQL-8.0.32.0.0.1"
+        assert info[MachineType.BACKEND.value]["distribution"] == "TXSQL-8.0.32-0.0.1"
         assert info[MachineType.PROXY.value]["effective_permit_os"] == ["tlinux-3.2"]
         assert info[MachineType.PROXY.value]["follow_package"] is False
 
@@ -128,10 +127,10 @@ class TestDBModuleComponentVersion:
         assert no_package[MachineType.BACKEND.value]["effective_permit_os"] is None
 
     def test_only_first_package_counts(self):
-        mysql = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32.0.0.10", ["tlinux-3.2"])
+        mysql = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32-0.0.10", ["tlinux-3.2"])
         Package.objects.create(
             name="mysql-extra.tar.gz",
-            version="8.0.32.0.0.10-extra",
+            version="8.0.32-0.0.10-extra",
             pkg_type=MediumEnum.MySQL.value,
             db_type=DBType.MySQL.value,
             path="/tmp/extra",
@@ -150,7 +149,7 @@ class TestDBModuleComponentVersion:
             )
 
     def test_get_module_layer_version(self):
-        backend = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32.0.0.7", ["tlinux-3.2"])
+        backend = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32-0.0.7", ["tlinux-3.2"])
         proxy = _make_version(MediumEnum.MySQLProxy.value, "Proxy-2.x", "2.1.0.0.0.7", ["tlinux-3.2", "tlinux-4"])
         created = api.db_module.create(
             bk_biz_id=constant.BK_BIZ_ID,
@@ -196,7 +195,7 @@ class TestDBModuleComponentVersion:
         assert get_module_layer_version(legacy, AccessLayer.PROXY) is None
 
     def test_update_os_keeps_version_id(self):
-        backend = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32.0.0.2", ["tlinux-3.2", "tlinux-4"])
+        backend = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32-0.0.2", ["tlinux-3.2", "tlinux-4"])
         another = _make_version(MediumEnum.MySQL.value, "MySQL-5.7", "5.7.36.0.0.2", ["tlinux-2.2"])
         proxy = _make_version(MediumEnum.MySQLProxy.value, "Proxy-2.x", "2.1.0.0.0.2", ["tlinux-3.2"])
         created = api.db_module.create(
@@ -258,7 +257,7 @@ class TestDBModuleComponentVersion:
             )
 
     def test_reject_wrong_pkg_disabled_version_and_os(self):
-        mysql = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32.0.0.3", ["tlinux-3.2"])
+        mysql = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32-0.0.3", ["tlinux-3.2"])
         proxy = _make_version(MediumEnum.MySQLProxy.value, "Proxy-2.x", "2.1.0.0.0.3", ["tlinux-3.2"])
         disabled = _make_version(MediumEnum.MySQL.value, "MySQL-5.6", "5.6.24.0.0.3", ["tlinux-1.2"], enable=False)
         invalid_layers = [
@@ -272,7 +271,7 @@ class TestDBModuleComponentVersion:
                 validate_components({MachineType.BACKEND.value: DBModuleComponentVersion.from_dict(raw)})
 
     def test_setter_rejects_unknown_component(self):
-        mysql = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32.0.0.6", ["tlinux-3.2"])
+        mysql = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32-0.0.6", ["tlinux-3.2"])
         module = DBModule.objects.create(
             bk_biz_id=constant.BK_BIZ_ID,
             db_module_name="legacy",
@@ -294,13 +293,13 @@ class TestDBModuleComponentVersion:
             redis_module.current_db_version = {MachineType.PREDIXY.value: _layer(mysql, [])}
 
     def test_unrestricted_package_os_allows_any_specified_os(self):
-        mysql = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32.0.0.8", [])
+        mysql = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32-0.0.8", [])
         validate_components(
             {MachineType.SINGLE.value: DBModuleComponentVersion.from_dict(_layer(mysql, ["a", "b", "c"]))}
         )
 
     def test_reject_follow_when_version_has_no_package(self):
-        mysql = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32.0.0.5", ["tlinux-3.2"])
+        mysql = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32-0.0.5", ["tlinux-3.2"])
         components = {MachineType.SINGLE.value: DBModuleComponentVersion.from_dict(_layer(mysql, []))}
 
         Package.objects.filter(db_version=mysql).update(enable=False)
@@ -313,7 +312,7 @@ class TestDBModuleComponentVersion:
             validate_components(components, allow_disabled=True)
 
     def test_target_version_does_not_overwrite_current(self):
-        mysql = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32.0.0.4", ["tlinux-3.2"])
+        mysql = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32-0.0.4", ["tlinux-3.2"])
         module = DBModule.objects.create(
             bk_biz_id=constant.BK_BIZ_ID,
             db_module_name="single-mod",
@@ -332,7 +331,7 @@ class TestDBModuleComponentVersion:
         assert serializer.is_valid() is False
 
     def test_storage_version_series_uses_storage_layer(self):
-        backend = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32.0.0.9", ["tlinux-3.2"])
+        backend = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32-0.0.9", ["tlinux-3.2"])
         proxy = _make_version(MediumEnum.MySQLProxy.value, "Proxy-2.x", "2.1.0.0.0.9", ["tlinux-3.2"])
         created = api.db_module.create(
             bk_biz_id=constant.BK_BIZ_ID,
@@ -384,7 +383,7 @@ class TestDeployPackage:
         return legacy.db_module_id
 
     def test_get_layer_package(self):
-        backend = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32.0.0.11", ["tlinux-3.2"])
+        backend = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32-0.0.11", ["tlinux-3.2"])
         proxy = _make_version(MediumEnum.MySQLProxy.value, "Proxy-2.x", "2.1.0.0.0.11", ["tlinux-3.2"])
         db_module_id = self._create_ha_module("deploy-pkg", backend, proxy)
 
@@ -402,43 +401,34 @@ class TestDeployPackage:
         with pytest.raises(DBModuleVersionNotSetException):
             get_layer_package(legacy_id, AccessLayer.STORAGE)
 
-    def test_get_layer_package_or_latest(self):
-        backend = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32.0.0.15", ["tlinux-3.2"])
+    def test_get_layer_package_without_latest_fallback(self):
+        backend = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32-0.0.15", ["tlinux-3.2"])
         proxy = _make_version(MediumEnum.MySQLProxy.value, "Proxy-2.x", "2.1.0.0.0.15", ["tlinux-3.2"])
-        db_module_id = self._create_ha_module("deploy-pkg-or-latest", backend, proxy)
-        legacy_id = self._create_legacy_module("deploy-pkg-or-latest-legacy")
-        mysql_latest = {"version": "MySQL-5.7", "pkg_type": MediumEnum.MySQL, "db_type": DBType.MySQL}
-        proxy_latest = {"version": MediumEnum.Latest, "pkg_type": MediumEnum.MySQLProxy, "db_type": DBType.MySQL}
+        db_module_id = self._create_ha_module("deploy-pkg-no-fallback", backend, proxy)
+        legacy_id = self._create_legacy_module("deploy-pkg-no-fallback-legacy")
 
         latest_pkg = SimpleNamespace(name="latest.tar.gz")
         with mock.patch.object(Package, "get_latest_package", return_value=latest_pkg) as get_latest:
-            bound_pkg = get_layer_package_or_latest(db_module_id, AccessLayer.STORAGE, **mysql_latest)
+            # 模块绑定了版本时取绑定版本的介质包，不取最新介质包
+            bound_pkg = get_layer_package(db_module_id, AccessLayer.STORAGE)
+            bound_proxy_pkg = get_layer_package(db_module_id, AccessLayer.PROXY)
+            get_latest.assert_not_called()
+            assert bound_pkg == Package.objects.get(db_version=backend)
+            assert bound_proxy_pkg == Package.objects.get(db_version=proxy)
+
+            # 模块没绑定版本时不兜底取最新介质包，提示需要先添加版本
+            with pytest.raises(DBModuleVersionNotSetException, match="没有版本信息"):
+                get_layer_package(legacy_id, AccessLayer.STORAGE)
             get_latest.assert_not_called()
 
-            assert get_layer_package_or_latest(legacy_id, AccessLayer.STORAGE, **mysql_latest) is latest_pkg
-            get_latest.assert_called_with(**mysql_latest)
-
-            # 没给兜底参数时不兜底
-            get_latest.reset_mock()
-            with pytest.raises(DBModuleVersionNotSetException):
-                get_layer_package_or_latest(legacy_id, AccessLayer.STORAGE)
-            with pytest.raises(DBModuleVersionNotSetException):
-                get_layer_package_or_latest(legacy_id, AccessLayer.STORAGE, version="MySQL-5.7")
-            with pytest.raises(DBModuleVersionNotSetException):
-                get_layer_package_or_latest(
-                    legacy_id, AccessLayer.STORAGE, version="MySQL-5.7", pkg_type=MediumEnum.MySQL
-                )
-            get_latest.assert_not_called()
-
-            # 绑定了版本但版本下没有介质包时不兜底
+            # 绑定了版本但版本下没有介质包时同样不兜底
             Package.objects.filter(db_version=proxy).update(db_version=None)
             with pytest.raises(DBModuleVersionException):
-                get_layer_package_or_latest(db_module_id, AccessLayer.PROXY, **proxy_latest)
-
-        assert bound_pkg == Package.objects.get(db_version=backend)
+                get_layer_package(db_module_id, AccessLayer.PROXY)
+            get_latest.assert_not_called()
 
     def test_check_deploy_package(self):
-        backend = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32.0.0.12", ["tlinux-3.2"])
+        backend = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32-0.0.12", ["tlinux-3.2"])
         proxy = _make_version(MediumEnum.MySQLProxy.value, "Proxy-2.x", "2.1.0.0.0.12", ["tlinux-3.2"])
         Package.objects.filter(db_version=backend).update(version="MySQL-8.0")
         db_module_id = self._create_ha_module("deploy-check", backend, proxy)
@@ -460,11 +450,11 @@ class TestDeployPackage:
         check_deploy_package(legacy_id, AccessLayer.PROXY)
 
     def test_file_list_with_module(self):
-        backend = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32.0.0.13", ["tlinux-3.2"])
+        backend = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32-0.0.13", ["tlinux-3.2"])
         proxy = _make_version(MediumEnum.MySQLProxy.value, "Proxy-2.x", "2.1.0.0.0.13", ["tlinux-3.2"])
         ha_module_id = self._create_ha_module("deploy-files", backend, proxy)
 
-        remote = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32.0.0.14", ["tlinux-3.2"])
+        remote = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32-0.0.14", ["tlinux-3.2"])
         spider = _make_version(MediumEnum.Spider.value, "Spider-3", "3.8.0.0.0.14", ["tlinux-3.2"])
         cluster_module = api.db_module.create(
             bk_biz_id=constant.BK_BIZ_ID,
@@ -489,17 +479,18 @@ class TestDeployPackage:
             )
 
             legacy_id = self._create_legacy_module("deploy-files-legacy")
-            legacy_mysql_files = file_list.mysql_install_package_with_module(legacy_id, "MySQL-5.7")
-            legacy_proxy_files = file_list.mysql_proxy_install_package_with_module(legacy_id)
+            # 存量模块没绑定版本时不再按版本系列取最新介质，直接提示需要先添加版本
+            with pytest.raises(DBModuleVersionNotSetException, match="没有版本信息"):
+                file_list.mysql_install_package_with_module(legacy_id, "MySQL-5.7")
+            with pytest.raises(DBModuleVersionNotSetException, match="没有版本信息"):
+                file_list.mysql_proxy_install_package_with_module(legacy_id)
 
         assert mysql_files[0].endswith(Package.objects.get(db_version=backend).path)
         assert proxy_files[1].endswith(Package.objects.get(db_version=proxy).path)
         assert spider_files[1].endswith(Package.objects.get(db_version=spider).path)
-        assert legacy_mysql_files[0].endswith(latest_pkg.path)
-        assert legacy_proxy_files[1].endswith(latest_pkg.path)
 
     def test_proxy_deploy_payload(self):
-        backend = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32.0.0.15", ["tlinux-3.2"])
+        backend = _make_version(MediumEnum.MySQL.value, "MySQL-8.0", "8.0.32-0.0.15", ["tlinux-3.2"])
         proxy = _make_version(MediumEnum.MySQLProxy.value, "Proxy-2.x", "2.1.0.0.0.15", ["tlinux-3.2"])
         payload = MysqlActPayload.__new__(MysqlActPayload)
         payload.db_module_id = self._create_ha_module("deploy-proxy-payload", backend, proxy)

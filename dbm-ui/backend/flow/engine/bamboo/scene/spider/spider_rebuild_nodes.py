@@ -63,12 +63,19 @@ class TenDBClusterRebuildNodesFlow(TenDBClusterSwitchNodesFlow):
     def calc_install_version_for_each_node(self):
         """
         计算每个待重建的spider节点，需要安装的版本介质包信息
+
+        spider 版本跟随集群所属 DB 模块绑定的版本，同一集群的重建节点共用一个介质包，
+        每个集群只查询一次模块版本。
+
+        边界 / 异常：
+          - 模块接入层未绑定版本      -> 抛 DBModuleVersionNotSetException，提示需要先添加版本
+          - 绑定版本下没有介质包      -> 抛 DBModuleVersionException
         """
         for info in self.data["infos"]:
-            for index, rebuild_spider in enumerate(info["spider_ip_list"]):
-                rebuild_spider["pkg_id"] = self.get_spider_pkg_id_for_tmp_spider_ip(
-                    cluster_id=info["cluster_id"], tmp_spider_ip=info["spider_ip_list"][index]["ip"]
-                )
+            db_module_id: int = Cluster.objects.get(id=info["cluster_id"]).db_module_id
+            pkg_id: int = self.get_spider_pkg_id_for_module(db_module_id)
+            for rebuild_spider in info["spider_ip_list"]:
+                rebuild_spider["pkg_id"] = pkg_id
 
     def trans_ticket_data(self) -> Dict:
         """

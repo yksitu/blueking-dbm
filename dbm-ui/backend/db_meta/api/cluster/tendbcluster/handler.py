@@ -15,10 +15,9 @@ from django.db import transaction
 from django.db.models import F
 from django.utils.translation import gettext as _
 
-from backend.configuration.constants import DBType
 from backend.db_meta import api
 from backend.db_meta.api.cluster.base.handler import ClusterHandler
-from backend.db_meta.api.db_module.version import get_layer_package_or_latest
+from backend.db_meta.api.db_module.version import get_layer_package
 from backend.db_meta.enums import (
     AccessLayer,
     ClusterEntryRole,
@@ -34,7 +33,7 @@ from backend.db_meta.exceptions import DBMetaException, InstanceNotExistExceptio
 from backend.db_meta.models import Cluster, ClusterEntry, ProxyInstance, StorageInstance, StorageInstanceTuple
 from backend.db_package.models import Package
 from backend.db_services.dbbase.cluster.tags import add_cluster_tag_keys
-from backend.flow.consts import MediumEnum, TenDBBackUpLocation
+from backend.flow.consts import TenDBBackUpLocation
 from backend.flow.engine.bamboo.scene.common.get_real_version import get_mysql_real_version, get_spider_real_version
 from backend.flow.utils.cc_manage import CcManage
 from backend.flow.utils.mysql.mysql_module_operate import MysqlCCTopoOperator
@@ -101,20 +100,8 @@ class TenDBClusterClusterHandler(ClusterHandler):
         # 录入机器对应的实例信息
         storages = []
         spiders = []
-        mysql_pkg = get_layer_package_or_latest(
-            db_module_id,
-            AccessLayer.STORAGE,
-            version=mysql_version,
-            pkg_type=MediumEnum.MySQL,
-            db_type=DBType.MySQL,
-        )
-        spider_pkg = get_layer_package_or_latest(
-            db_module_id,
-            AccessLayer.PROXY,
-            version=spider_version,
-            pkg_type=MediumEnum.Spider,
-            db_type=DBType.MySQL,
-        )
+        mysql_pkg = get_layer_package(db_module_id, AccessLayer.STORAGE)
+        spider_pkg = get_layer_package(db_module_id, AccessLayer.PROXY)
         for info in shard_infos:
             storages.append(
                 {
